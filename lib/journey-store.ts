@@ -24,26 +24,26 @@ export async function listJourneyUpdates(db:D1Database) {
     r.pickup_location AS pickupLocation,r.note,r.status,r.eta_minutes AS etaMinutes,
     r.status_at AS statusAt,r.updated_at AS updatedAt,p.order_json AS orderJson FROM ride_updates r
     LEFT JOIN pickup_orders p ON p.date=r.date AND p.direction=r.direction
-    JOIN assignments a ON a.date=r.date AND a.direction=r.direction AND a.family=r.family`).all<JourneyUpdate & {orderJson:string|null}>();
-  return rows.results.map(({orderJson,...row})=>({...row,pickupOrder:orderJson?JSON.parse(orderJson):[]}));
+    JOIN assignments a ON a.date=r.date AND a.direction=r.direction AND a.family=r.family WHERE r.family<=3`).all<JourneyUpdate & {orderJson:string|null}>();
+  return rows.results.map(({orderJson,...row})=>({...row,pickupOrder:orderJson?(JSON.parse(orderJson) as number[]).filter(id=>id<=3):[]}));
 }
 export async function saveJourneyUpdate(db:D1Database,input:any,now=new Date()) {
   const bad=(error:string,status=400)=>Response.json({error},{status});
-  if(!input||!['journey_details','journey_status','journey_order'].includes(input.type)||typeof input.date!=='string'||!input.date||input.date.length>100||!['there','back'].includes(input.direction)||!Number.isInteger(input.family)||input.family<1||input.family>4)return bad('Invalid trip update.');
+  if(!input||!['journey_details','journey_status','journey_order'].includes(input.type)||typeof input.date!=='string'||!input.date||input.date.length>100||!['there','back'].includes(input.direction)||!Number.isInteger(input.family)||input.family<1||input.family>3)return bad('Invalid trip update.');
   const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
   const practice=await db.prepare("SELECT date,start,end FROM practices WHERE key=? AND status='active'").bind(input.date).first<{date:string;start:string;end:string}>();
   if(!practice||practice.date<today)return bad('This practice is no longer available for updates.');
   const assignment=await db.prepare('SELECT family FROM assignments WHERE date=? AND direction=?').bind(input.date,input.direction).first<{family:number}>();
   if(assignment?.family!==input.family)return bad('The driver has changed. Close this panel and check the schedule.',409);
-  const attending=await db.prepare('SELECT COUNT(*) AS n FROM families f WHERE NOT EXISTS (SELECT 1 FROM absences x WHERE x.date=? AND x.family=f.id)').bind(input.date).first<{n:number}>();
+  const attending=await db.prepare('SELECT COUNT(*) AS n FROM families f WHERE f.id<=3 AND NOT EXISTS (SELECT 1 FROM absences x WHERE x.date=? AND x.family=f.id)').bind(input.date).first<{n:number}>();
   if(!attending?.n)return bad('No players are attending, so no ride is needed.');
   if(input.type==='journey_details') {
     if(typeof input.pickupTime!=='string'||(input.pickupTime!==''&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(input.pickupTime))||typeof input.pickupLocation!=='string'||input.pickupLocation.length>160||typeof input.note!=='string'||input.note.length>300)return bad('Enter a valid pickup time, location (160 characters) and note (300 characters).');
     if(input.pickupTime&&input.direction==='there'&&input.pickupTime>practice.start.slice(11,16))return bad('Home pickup must be at or before practice starts.');
     if(input.pickupTime&&input.direction==='back'&&input.pickupTime<practice.end.slice(11,16))return bad('Return pickup must be at or after practice finishes.');
   } else if(input.type==='journey_order') {
-    if(input.direction!=='there'||!Array.isArray(input.pickupOrder)||input.pickupOrder.length>4||input.pickupOrder.some((id:unknown)=>!Number.isInteger(id))||new Set(input.pickupOrder).size!==input.pickupOrder.length)return bad('Choose each child once.');
-    const eligible=await db.prepare('SELECT id FROM families f WHERE id<>? AND NOT EXISTS (SELECT 1 FROM absences x WHERE x.date=? AND x.family=f.id)').bind(input.family,input.date).all<{id:number}>();
+    if(input.direction!=='there'||!Array.isArray(input.pickupOrder)||input.pickupOrder.length>2||input.pickupOrder.some((id:unknown)=>!Number.isInteger(id))||new Set(input.pickupOrder).size!==input.pickupOrder.length)return bad('Choose each child once.');
+    const eligible=await db.prepare('SELECT id FROM families f WHERE id<=3 AND id<>? AND NOT EXISTS (SELECT 1 FROM absences x WHERE x.date=? AND x.family=f.id)').bind(input.family,input.date).all<{id:number}>();
     if(eligible.results.length!==input.pickupOrder.length||eligible.results.some(r=>!input.pickupOrder.includes(r.id)))return bad('Attendance has changed. Refresh the pickup order.',409);
   } else {
     if(practice.date!==today)return bad('Live status updates are available on the practice day.');
